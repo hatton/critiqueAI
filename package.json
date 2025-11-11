@@ -1,0 +1,134 @@
+{
+  "name": "critique-ai",
+  "displayName": "Critique AI",
+  "description": "Commands to add comment threads for Copilot agents",
+  "version": "0.0.1",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languageModelTools": [
+      {
+        "name": "critiqueAI_markThreadDone",
+        "displayName": "Mark Review Comment Done",
+        "modelDescription": "Marks a review comment thread as done and hides it from view. Use this after fixing an issue to close the review comment.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "critiqueAI_markThreadDone",
+        "icon": "media/icon.png",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "threadId": {
+              "type": "string",
+              "description": "The identifier of the review comment thread to mark as done"
+            }
+          },
+          "required": [
+            "threadId"
+          ]
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "critiqueAI.startReview",
+        "title": "Start Review",
+        "category": "Critique AI",
+        "description": "Start a new review session. Removes all previous review comments from the specified author except those marked as 'ignore'. Accepts arguments: { author: string }. Call this at the beginning of a review to clear stale comments."
+      },
+      {
+        "command": "critiqueAI.addComment",
+        "title": "Critique AI: Add Comment",
+        "category": "Critique AI",
+        "description": "Create a comment thread at a specific location in a file. Accepts arguments as an object: { path?: string, range?: { startLine, startCharacter, endLine, endCharacter }, markdown: string, author?: string, priority?: 'critical'|'normal'|'nitpick' }. Range coordinates are 0-based. Author is your name. markdown is your review comment (supports Markdown formatting). You may give numbered options if there are multiple good fixes possible."
+      },
+      {
+        "command": "critiqueAI.sendCommentToAgent",
+        "title": "Send to Copilot Chat",
+        "category": "Critique AI",
+        "icon": "$(send)",
+        "description": "Send the entire comment thread with file path and line context to Copilot Chat for resolution. Format: 'In <filepath>, line X (or lines X to Y), the following issue has been identified: <all comments>'"
+      },
+      {
+        "command": "critiqueAI.replyToThread",
+        "title": "Add Reply",
+        "category": "Critique AI",
+        "description": "Add a reply to an existing comment thread. Called automatically when submitting text in the reply box."
+      },
+      {
+        "command": "critiqueAI.markThreadDone",
+        "title": "Critique AI: Mark Thread as Done",
+        "category": "Critique AI",
+        "icon": "$(check)",
+        "description": "Mark this comment thread as done (hides it from view). When called from command palette, you'll be prompted to select a thread."
+      },
+      {
+        "command": "critiqueAI.ignoreThread",
+        "title": "Ignore Thread",
+        "category": "Critique AI",
+        "icon": "$(close)",
+        "description": "Ignore this comment thread (hides it from view)."
+      },
+      {
+        "command": "critiqueAI.deleteThread",
+        "title": "Delete Thread",
+        "category": "Critique AI",
+        "icon": "$(trash)",
+        "description": "Delete this comment thread."
+      }
+    ],
+    "menus": {
+      "comments/commentThread/context": [
+        {
+          "command": "critiqueAI.replyToThread",
+          "when": "commentController == critiqueAI",
+          "group": "inline"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "critiqueAI.ignoreThread",
+          "when": "commentController == critiqueAI",
+          "group": "inline@1"
+        },
+        {
+          "command": "critiqueAI.markThreadDone",
+          "when": "commentController == critiqueAI",
+          "group": "inline@2"
+        },
+        {
+          "command": "critiqueAI.sendCommentToAgent",
+          "when": "commentController == critiqueAI",
+          "group": "inline@3"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.105.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "typescript-eslint": "^8.46.3",
+    "eslint": "^9.39.1",
+    "typescript": "^5.9.3",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2"
+  }
+}
