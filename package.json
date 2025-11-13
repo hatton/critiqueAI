@@ -4,6 +4,11 @@
   "description": "Commands to add comment threads for Copilot agents",
   "version": "0.0.1",
   "license": "MIT",
+  "publisher": "hatton",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hatton/critiqueAI"
+  },
   "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.105.0"
@@ -12,45 +17,238 @@
     "Other"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onChatParticipant:critiqueAI.reviewer"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "languageModelTools": [
       {
-        "name": "critiqueAI_markThreadDone",
+        "name": "resolveIssue",
         "displayName": "Mark Review Comment Done",
         "modelDescription": "Marks a review comment thread as done and hides it from view. Use this after fixing an issue to close the review comment.",
         "canBeReferencedInPrompt": true,
-        "toolReferenceName": "critiqueAI_markThreadDone",
+        "toolReferenceName": "resolveIssue",
         "icon": "media/icon.png",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "threadId": {
+            "issueId": {
               "type": "string",
               "description": "The identifier of the review comment thread to mark as done"
             }
           },
           "required": [
-            "threadId"
+            "issueId"
+          ]
+        }
+      },
+      {
+        "name": "startReview",
+        "displayName": "Start Critique Review",
+        "modelDescription": "Clears previous review comments for the specified llm agent so a new review session can begin.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "startReview",
+        "icon": "media/icon.png",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "author": {
+              "type": "string",
+              "description": "Name of the current llm agent. Its prior issue comments will be removed before starting a new run"
+            }
+          },
+          "required": [
+            "author"
+          ]
+        }
+      },
+      {
+        "name": "addReviewIssue",
+        "displayName": "Add Critique Issue",
+        "modelDescription": "Creates a review issue comment thread in the specified file and range with given markdown content.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "addReviewIssue",
+        "icon": "media/icon.png",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Workspace-relative path to the target file"
+            },
+            "range": {
+              "type": "object",
+              "description": "0-based range where the comment should be anchored",
+              "properties": {
+                "startLine": {
+                  "type": "number",
+                  "description": "Start line index"
+                },
+                "startCharacter": {
+                  "type": "number",
+                  "description": "Start column index"
+                },
+                "endLine": {
+                  "type": "number",
+                  "description": "End line index"
+                },
+                "endCharacter": {
+                  "type": "number",
+                  "description": "End column index"
+                }
+              },
+              "required": [
+                "startLine",
+                "startCharacter",
+                "endLine",
+                "endCharacter"
+              ]
+            },
+            "markdown": {
+              "type": "string",
+              "description": "Markdown body for the primary comment"
+            },
+            "author": {
+              "type": "string",
+              "description": "name of the llm agent making the comment"
+            },
+            "priority": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "normal",
+                "nitpick"
+              ],
+              "description": "Priority label to apply to the review thread"
+            }
+          },
+          "required": [
+            "markdown"
+          ]
+        }
+      },
+      {
+        "name": "startCodeReview",
+        "displayName": "Start Critique Review (legacy)",
+        "modelDescription": "Deprecated alias for startReview.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "startCodeReview",
+        "icon": "media/icon.png",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "author": {
+              "type": "string",
+              "description": "Name of the current llm agent. Its prior issue comments will be removed before starting a new run"
+            }
+          },
+          "required": [
+            "author"
+          ]
+        }
+      },
+      {
+        "name": "addIssue",
+        "displayName": "Add Critique Issue (legacy)",
+        "modelDescription": "Deprecated alias for addReviewIssue.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "addIssue",
+        "icon": "media/icon.png",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Workspace-relative path to the target file"
+            },
+            "range": {
+              "type": "object",
+              "description": "0-based range where the comment should be anchored",
+              "properties": {
+                "startLine": {
+                  "type": "number",
+                  "description": "Start line index"
+                },
+                "startCharacter": {
+                  "type": "number",
+                  "description": "Start column index"
+                },
+                "endLine": {
+                  "type": "number",
+                  "description": "End line index"
+                },
+                "endCharacter": {
+                  "type": "number",
+                  "description": "End column index"
+                }
+              },
+              "required": [
+                "startLine",
+                "startCharacter",
+                "endLine",
+                "endCharacter"
+              ]
+            },
+            "markdown": {
+              "type": "string",
+              "description": "Markdown body for the primary comment"
+            },
+            "author": {
+              "type": "string",
+              "description": "name of the llm agent making the comment"
+            },
+            "priority": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "normal",
+                "nitpick"
+              ],
+              "description": "Priority label to apply to the review thread"
+            }
+          },
+          "required": [
+            "markdown"
           ]
         }
       }
     ],
+    "chatParticipants": [
+      {
+        "id": "critiqueAI.reviewer",
+        "name": "critique",
+        "fullName": "Critique AI",
+        "description": "Run Critique AI review workflows",
+        "isSticky": false,
+        "commands": [
+          {
+            "name": "critique-file",
+            "description": "Review the active editor file"
+          },
+          {
+            "name": "critique-before-commit",
+            "description": "Review all uncommitted changes."
+          },
+          {
+            "name": "critique-before-pr",
+            "description": "Review changes to all files since the default branch"
+          }
+        ],
+        "disambiguation": [
+          {
+            "category": "critique_ai_review",
+            "description": "The user wants Critique AI to run code-review style analysis and file structured review comments. The user should specify the scope of the review. If they don't, ask them.",
+            "examples": [
+              "Review the current file for issues",
+              "Check my staged changes before I commit",
+              "Audit the diff before sending a PR"
+            ]
+          }
+        ]
+      }
+    ],
     "commands": [
-      {
-        "command": "critiqueAI.startReview",
-        "title": "Start Review",
-        "category": "Critique AI",
-        "description": "Start a new review session. Removes all previous review comments from the specified author except those marked as 'ignore'. Accepts arguments: { author: string }. Call this at the beginning of a review to clear stale comments."
-      },
-      {
-        "command": "critiqueAI.addComment",
-        "title": "Critique AI: Add Comment",
-        "category": "Critique AI",
-        "description": "Create a comment thread at a specific location in a file. Accepts arguments as an object: { path?: string, range?: { startLine, startCharacter, endLine, endCharacter }, markdown: string, author?: string, priority?: 'critical'|'normal'|'nitpick' }. Range coordinates are 0-based. Author is your name. markdown is your review comment (supports Markdown formatting). You may give numbered options if there are multiple good fixes possible."
-      },
       {
         "command": "critiqueAI.sendCommentToAgent",
         "title": "Send to Copilot Chat",
@@ -109,6 +307,28 @@
           "command": "critiqueAI.sendCommentToAgent",
           "when": "commentController == critiqueAI",
           "group": "inline@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "critiqueAI.sendCommentToAgent",
+          "when": "false"
+        },
+        {
+          "command": "critiqueAI.replyToThread",
+          "when": "false"
+        },
+        {
+          "command": "critiqueAI.markThreadDone",
+          "when": "false"
+        },
+        {
+          "command": "critiqueAI.ignoreThread",
+          "when": "false"
+        },
+        {
+          "command": "critiqueAI.deleteThread",
+          "when": "false"
         }
       ]
     }

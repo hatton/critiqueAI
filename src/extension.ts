@@ -1,12 +1,31 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import { randomUUID } from "crypto";
+import {
+  initializePromptBuilder,
+  buildReviewContextPayload,
+  loadCoreReviewPrompt,
+  type ReviewContextPayload,
+} from "./prompt-builder";
+import {
+  registerCritiqueChatParticipant,
+  REVIEW_CONSTANTS,
+} from "./review-runner";
 
 // WARNING: Changing these label formats will break persistence of existing comment threads.
 // Existing threads will be lost on reload if the format changes.
 const THREAD_LABEL_NORMAL = "Critique AI";
 const THREAD_LABEL_CRITICAL = "Critique AI [CRITICAL]";
 const THREAD_LABEL_NITPICK = "Critique AI [NITPICK]";
+
+const {
+  TOOL_NAME_START_REVIEW,
+  TOOL_NAME_ADD_COMMENT,
+  TOOL_NAME_RESOLVE,
+  REVIEW_AGENT_AUTHOR,
+} = REVIEW_CONSTANTS;
+
+let extensionContextRef: vscode.ExtensionContext | undefined;
 
 // Helper to get label by priority
 function getThreadLabel(priority: "critical" | "normal" | "nitpick"): string {
@@ -66,7 +85,7 @@ type StoredThread = {
 };
 
 type ThreadWithId = vscode.CommentThread & {
-  critiqueThreadId?: string;
+  critiqueIssueId?: string;
 };
 
 function isCommentThreadCandidate(
@@ -80,24 +99,26 @@ function isCommentThreadCandidate(
   );
 }
 
-function ensureThreadId(
+function ensureIssueId(
   thread: vscode.CommentThread,
   existingId?: string
 ): string {
   const threadWithId = thread as ThreadWithId;
-  if (threadWithId.critiqueThreadId) {
-    return threadWithId.critiqueThreadId;
+  if (threadWithId.critiqueIssueId) {
+    return threadWithId.critiqueIssueId;
   }
   const id = existingId ?? randomUUID();
-  threadWithId.critiqueThreadId = id;
+  threadWithId.critiqueIssueId = id;
   return id;
 }
 
-function getThreadId(thread: vscode.CommentThread): string | undefined {
-  return (thread as ThreadWithId).critiqueThreadId;
+function getIssueId(thread: vscode.CommentThread): string | undefined {
+  return (thread as ThreadWithId).critiqueIssueId;
 }
 
 export async function activate(context: vscode.ExtensionContext) {
+  extensionContextRef = context;
+  initializePromptBuilder(context);
   const controller = vscode.comments.createCommentController(
     "critiqueAI",
     "Critique AI"
@@ -105,24 +126,93 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(controller);
 
   // Register the markThreadDone tool for language models
-  const markThreadDoneTool = vscode.lm.registerTool(
-    "critiqueAI_markThreadDone",
+  const registerToolWithNames = <T>(
+    names: string[],
+    tool: vscode.LanguageModelTool<T>
+  ): void => {
+    for (const name of names) {
+      const disposable = vscode.lm.registerTool(name, tool);
+      context.subscriptions.push(disposable);
+    }
+  };
+
+  registerToolWithNames<{ issueId: string }>(
+    [TOOL_NAME_RESOLVE, "resolvedIssue"],
     {
-      invoke: async (options, token) => {
-        const input = options.input as { threadId: string };
+      invoke: async (options, _token) => {
+        const input = options.input;
         await vscode.commands.executeCommand(
           "critiqueAI.markThreadDone",
-          input.threadId
+          input.issueId
         );
         return new vscode.LanguageModelToolResult([
           new vscode.LanguageModelTextPart(
-            `Successfully marked review comment thread ${input.threadId} as done.`
+            `Successfully marked review comment thread ${input.issueId} as done.`
           ),
         ]);
       },
     }
   );
-  context.subscriptions.push(markThreadDoneTool);
+
+  registerToolWithNames<{ author?: unknown } | undefined>(
+    [TOOL_NAME_START_REVIEW, "startCodeReview"],
+    {
+      invoke: async (options, _token) => {
+        const input = options.input;
+        const author =
+          input && typeof input === "object" && typeof input.author === "string"
+            ? (input.author as string)
+            : undefined;
+        if (!author) {
+          throw new Error(
+            "startReview tool requires an 'author' string in the tool input."
+          );
+        }
+
+        await vscode.commands.executeCommand("critiqueAI.startReview", {
+          author,
+        });
+
+        return new vscode.LanguageModelToolResult([
+          new vscode.LanguageModelTextPart(
+            `Started a new review session for ${author}.`
+          ),
+        ]);
+      },
+    }
+  );
+
+  registerToolWithNames<AddCommentArgs | undefined>(
+    [TOOL_NAME_ADD_COMMENT, "addIssue"],
+    {
+      invoke: async (options, _token) => {
+        const input = options.input;
+        if (!input || typeof input !== "object") {
+          throw new Error(
+            "addComment tool requires a JSON object based on the documented schema."
+          );
+        }
+        if (!input.markdown || input.markdown.trim().length === 0) {
+          throw new Error(
+            "addComment tool requires a non-empty 'markdown' string."
+          );
+        }
+
+        const result = (await vscode.commands.executeCommand(
+          "critiqueAI.addComment",
+          input
+        )) as vscode.CommentThread | undefined;
+        const issueId = result ? getIssueId(result) : undefined;
+        const summary = issueId
+          ? `Created review comment thread ${issueId}.`
+          : "Created review comment thread.";
+
+        return new vscode.LanguageModelToolResult([
+          new vscode.LanguageModelTextPart(summary),
+        ]);
+      },
+    }
+  );
 
   const reviewIcon = vscode.Uri.joinPath(
     context.extensionUri,
@@ -182,13 +272,13 @@ export async function activate(context: vscode.ExtensionContext) {
     "critiqueAI.deleteThread",
     async (thread: vscode.CommentThread) => {
       // Remove from tracking
-      const threadId = getThreadId(thread);
-      if (threadId) {
-        activeThreads.delete(threadId);
+      const issueId = getIssueId(thread);
+      if (issueId) {
+        activeThreads.delete(issueId);
         saveThreads(context, activeThreads);
       } else {
         console.warn(
-          "[CritiqueAI: deleteThread] Thread id missing; cannot update store."
+          "[CritiqueAI: deleteThread] Issue id missing; cannot update store."
         );
       }
       thread.dispose();
@@ -204,34 +294,34 @@ export async function activate(context: vscode.ExtensionContext) {
       threadInput?:
         | vscode.CommentThread
         | string
-        | { threadId?: string; id?: string }
+        | { issueId?: string; id?: string }
     ) => {
-      let threadId: string | undefined;
+      let issueId: string | undefined;
       let thread: vscode.CommentThread | undefined;
 
       if (typeof threadInput === "string") {
-        threadId = threadInput;
+        issueId = threadInput;
       } else if (isCommentThreadCandidate(threadInput)) {
         thread = threadInput;
-        threadId = getThreadId(threadInput);
+        issueId = getIssueId(threadInput);
       } else if (threadInput && typeof threadInput === "object") {
-        const fromThreadId =
-          typeof (threadInput as { threadId?: unknown }).threadId === "string"
-            ? (threadInput as { threadId?: string }).threadId
+        const fromIssueId =
+          typeof (threadInput as { issueId?: unknown }).issueId === "string"
+            ? (threadInput as { issueId?: string }).issueId
             : undefined;
         const fromId =
           typeof (threadInput as { id?: unknown }).id === "string"
             ? (threadInput as { id?: string }).id
             : undefined;
-        threadId = fromThreadId ?? fromId;
+        issueId = fromIssueId ?? fromId;
       }
 
-      if (!thread && threadId) {
-        thread = activeThreads.get(threadId);
+      if (!thread && issueId) {
+        thread = activeThreads.get(issueId);
       }
 
-      if (!threadId) {
-        console.warn("[markThreadDone] Invocation missing thread id.");
+      if (!issueId) {
+        console.warn("[markThreadDone] Invocation missing issue id.");
         vscode.window.showWarningMessage(
           "CritiqueAI: Could not locate the requested review comment thread to mark as done."
         );
@@ -239,10 +329,10 @@ export async function activate(context: vscode.ExtensionContext) {
       }
 
       if (!thread) {
-        const persisted = await updatePersistedThreadStatus(threadId, "done");
+        const persisted = await updatePersistedThreadStatus(issueId, "done");
         if (!persisted) {
           console.warn(
-            `[CritiqueAI: markThreadDone] Unable to resolve thread for id ${threadId}`
+            `[CritiqueAI: markThreadDone] Unable to resolve thread for id ${issueId}`
           );
           vscode.window.showWarningMessage(
             "CritiqueAI: Could not locate the requested review comment thread to mark as done."
@@ -251,13 +341,13 @@ export async function activate(context: vscode.ExtensionContext) {
         return;
       }
 
-      const alreadyTracked = activeThreads.has(threadId);
+      const alreadyTracked = activeThreads.has(issueId);
       const trackedThread = alreadyTracked
-        ? activeThreads.get(threadId)!
+        ? activeThreads.get(issueId)!
         : thread;
 
       if (!alreadyTracked) {
-        activeThreads.set(threadId, trackedThread);
+        activeThreads.set(issueId, trackedThread);
       }
 
       trackedThread.contextValue = "done";
@@ -266,12 +356,12 @@ export async function activate(context: vscode.ExtensionContext) {
             ? trackedThread.comments[0].body
             : trackedThread.comments[0].body.value
           ).substring(0, 20)
-        : threadId;
+        : issueId;
       console.log(
         `[CritiqueAI: markThreadDone] Marking thread as done: "${preview}"`
       );
       await saveThreads(context, activeThreads);
-      activeThreads.delete(threadId);
+      activeThreads.delete(issueId);
       trackedThread.dispose();
     }
   );
@@ -282,20 +372,20 @@ export async function activate(context: vscode.ExtensionContext) {
   const ignoreThreadCommand = vscode.commands.registerCommand(
     "critiqueAI.ignoreThread",
     async (thread: vscode.CommentThread) => {
-      const threadId = getThreadId(thread);
-      if (threadId) {
-        const threadRef = activeThreads.get(threadId);
+      const issueId = getIssueId(thread);
+      if (issueId) {
+        const threadRef = activeThreads.get(issueId);
         if (threadRef) {
           // Store status in contextValue for persistence
           threadRef.contextValue = "ignore";
           await saveThreads(context, activeThreads);
           // Hide the thread by disposing it
-          activeThreads.delete(threadId);
+          activeThreads.delete(issueId);
           thread.dispose();
         }
       } else {
         console.warn(
-          "[CritiqueAI: ignoreThread] Thread id missing; cannot update store."
+          "[CritiqueAI: ignoreThread] Issue id missing; cannot update store."
         );
       }
     }
@@ -393,28 +483,28 @@ export async function activate(context: vscode.ExtensionContext) {
     ) => {
       // Handle being called from either comment title or thread title
       let actualThread: vscode.CommentThread | undefined;
-      let threadId: string | undefined;
+      let issueId: string | undefined;
 
       if (isCommentThreadCandidate(arg0)) {
         actualThread = arg0;
       } else if (typeof arg0 === "string") {
-        threadId = arg0;
+        issueId = arg0;
       }
 
       if (!actualThread) {
         if (isCommentThreadCandidate(arg1)) {
           actualThread = arg1;
         } else if (typeof arg1 === "string") {
-          threadId = threadId ?? arg1;
+          issueId = issueId ?? arg1;
         }
       }
 
-      if (!threadId && actualThread) {
-        threadId = getThreadId(actualThread);
+      if (!issueId && actualThread) {
+        issueId = getIssueId(actualThread);
       }
 
-      if (threadId && !actualThread) {
-        actualThread = activeThreads.get(threadId);
+      if (issueId && !actualThread) {
+        actualThread = activeThreads.get(issueId);
       }
 
       if (!actualThread) {
@@ -427,9 +517,9 @@ export async function activate(context: vscode.ExtensionContext) {
         return;
       }
 
-      threadId = ensureThreadId(actualThread, threadId);
-      if (!activeThreads.has(threadId)) {
-        activeThreads.set(threadId, actualThread);
+      issueId = ensureIssueId(actualThread, issueId);
+      if (!activeThreads.has(issueId)) {
+        activeThreads.set(issueId, actualThread);
       }
 
       // Get file path and range information
@@ -468,7 +558,7 @@ export async function activate(context: vscode.ExtensionContext) {
         })
         .join("\n");
 
-      const markInstruction = `After implementing the fix, call the critiqueAI_markThreadDone tool with threadId: "${threadId}" to mark this review comment as done.`;
+      const markInstruction = `After implementing the fix, call the resolvedIssue tool with issueId: "${issueId}" to mark this review comment as done.`;
 
       // Build the formatted prompt
       const prompt = `In ${filePath}, ${rangeText}, the following issue has been identified:\n\n${allComments}\n\n${markInstruction}`;
@@ -539,7 +629,7 @@ export async function activate(context: vscode.ExtensionContext) {
         thread.label = getThreadLabel(priority);
         thread.canReply = true;
 
-        const threadId = ensureThreadId(thread);
+        const issueId = ensureIssueId(thread);
 
         const comment: vscode.Comment & {
           contextValue?: string;
@@ -552,19 +642,19 @@ export async function activate(context: vscode.ExtensionContext) {
           command: {
             title: "Send to Copilot Chat",
             command: "critiqueAI.sendCommentToAgent",
-            arguments: [threadId],
+            arguments: [issueId],
           },
         };
 
         thread.comments = [comment];
 
         // Track and persist thread
-        activeThreads.set(threadId, thread);
+        activeThreads.set(issueId, thread);
 
         // Handle thread disposal (when user deletes it via UI)
         const originalDispose = thread.dispose;
         thread.dispose = () => {
-          activeThreads.delete(threadId);
+          activeThreads.delete(issueId);
           saveThreads(context, activeThreads).catch((err) =>
             console.error("[CritiqueAI: dispose] Failed to save threads:", err)
           );
@@ -585,6 +675,8 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(disposable);
+
+  registerCritiqueChatParticipant(context, reviewIcon);
 }
 
 export function deactivate() {}
@@ -739,7 +831,7 @@ async function restoreThreads(
 
       const storedId = threadData.id ?? randomUUID();
       threadData.id = storedId;
-      const threadId = ensureThreadId(thread, storedId);
+      const issueId = ensureIssueId(thread, storedId);
 
       thread.comments = threadData.comments.map((c) => ({
         body: new vscode.MarkdownString(c.text),
@@ -752,16 +844,14 @@ async function restoreThreads(
         command: {
           title: "Send to Copilot Chat",
           command: "critiqueAI.sendCommentToAgent",
-          arguments: [threadId],
+          arguments: [issueId],
         },
       }));
-
-      activeThreads.set(threadId, thread);
 
       // Handle thread disposal (when user deletes it via UI)
       const originalDispose = thread.dispose;
       thread.dispose = () => {
-        activeThreads.delete(threadId);
+        activeThreads.delete(issueId);
         saveThreads(context, activeThreads).catch((err) =>
           console.error("[CritiqueAI: dispose] Failed to save threads:", err)
         );
@@ -769,7 +859,7 @@ async function restoreThreads(
       };
 
       console.log(
-        `[CritiqueAI: restoreThreads] Successfully restored thread: ${threadId}`
+        `[CritiqueAI: restoreThreads] Successfully restored thread: ${issueId}`
       );
     } catch (error) {
       console.error(
@@ -803,7 +893,7 @@ async function saveThreads(
 
   const activeThreadsData: StoredThread[] = [];
 
-  for (const [threadId, thread] of activeThreads.entries()) {
+  for (const [issueId, thread] of activeThreads.entries()) {
     if (!thread.range) {
       continue;
     }
@@ -823,7 +913,7 @@ async function saveThreads(
     }
 
     activeThreadsData.push({
-      id: threadId,
+      id: issueId,
       uri: thread.uri.toString(),
       range: {
         startLine: thread.range.start.line,
@@ -849,18 +939,18 @@ async function saveThreads(
 }
 
 async function updatePersistedThreadStatus(
-  threadId: string,
+  issueId: string,
   status: "done" | "ignore"
 ): Promise<boolean> {
   const threads = await loadThreadsFromFile();
   if (status === "done") {
-    const filteredThreads = threads.filter((thread) => thread.id !== threadId);
+    const filteredThreads = threads.filter((thread) => thread.id !== issueId);
     if (filteredThreads.length === threads.length) {
       return false;
     }
     await saveThreadsToFile(filteredThreads);
     console.log(
-      `[CritiqueAI: updatePersistedThreadStatus] Removed persisted thread ${threadId}`
+      `[CritiqueAI: updatePersistedThreadStatus] Removed persisted thread ${issueId}`
     );
     return true;
   }
@@ -869,7 +959,7 @@ async function updatePersistedThreadStatus(
   let requiresWrite = false;
 
   const updatedThreads = threads.map((thread) => {
-    if (thread.id === threadId) {
+    if (thread.id === issueId) {
       found = true;
       if (thread.status === status) {
         return thread;
@@ -890,7 +980,7 @@ async function updatePersistedThreadStatus(
 
   await saveThreadsToFile(updatedThreads);
   console.log(
-    `[CritiqueAI: updatePersistedThreadStatus] Marked thread ${threadId} as ${status}`
+    `[CritiqueAI: updatePersistedThreadStatus] Marked thread ${issueId} as ${status}`
   );
   return true;
 }
@@ -899,6 +989,9 @@ function getStorageFilePath(): vscode.Uri | undefined {
   const workspaceFolders = vscode.workspace.workspaceFolders;
   if (!workspaceFolders || workspaceFolders.length === 0) {
     console.warn("[CritiqueAI: getStorageFilePath] No workspace folder found");
+    vscode.window.showWarningMessage(
+      "Critique AI requires a workspace folder to be open. Please open a folder (File > Open Folder) to use this extension."
+    );
     return undefined;
   }
   return vscode.Uri.joinPath(

@@ -96,3 +96,15 @@ Later, optionally add **Solution #4** for user awareness.
 - [ ] Add fallback logic for context mismatch
 - [ ] Test with file edits between sessions
 - [ ] (Optional) Add version tracking and warnings
+
+# Participant?
+
+Chat Participant & Slash Commands
+
+Adding a chat participant lets users reach your functionality via mentions and slash commands. VS Code’s Chat Participant API supports / commands out of the box—register them under contributes.chatParticipants[].commands[].
+Implementation sketch:
+In package.json, add a participant entry (for example id critiqueAI.participant, name critique) with commands critique-file, critique-before-commit, critique-before-pr and short descriptions. Enable detection if you want natural-language routing.
+In activate, call vscode.chat.createChatParticipant("critiqueAI.participant", handler) and set iconPath etc.
+Inside the handler, switch on request.command to see which slash command was invoked. Use request.prompt, current chat context, and your existing comment-starting logic to do the work (possibly by calling the new LM tools).
+Stream the response via ChatResponseStream so the user sees progress or results.
+Optional: leverage request.model with @vscode/chat-extension-utils to let the LM orchestrate tool calls if you want more autonomy.
