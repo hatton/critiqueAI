@@ -81,17 +81,16 @@ export function registerCritiqueChatParticipant(
 
     const userNotes = request.prompt?.trim();
     const toolGuidance =
-      `Tools available: \`${TOOL_NAME_START_REVIEW}\`, \`${TOOL_NAME_ADD_COMMENT}\`, ` +
-      `and \`${TOOL_NAME_RESOLVE}\`. These map to the commands ` +
-      "`reviewHubAI.startReview`, `reviewHubAI.addComment`, and `reviewHubAI.resolvedIssue`.";
+      `You have access to the following language model tools that you MUST use to perform the review:\n` +
+      `- \`${TOOL_NAME_START_REVIEW}\`: Call this first to start the review session\n` +
+      `- \`${TOOL_NAME_ADD_COMMENT}\`: Call this to add each review comment/issue\n` +
+      `- \`${TOOL_NAME_RESOLVE}\`: Call this to mark an issue as resolved\n\n` +
+      `IMPORTANT: You must actually invoke these tools. Do not just describe what you found - ` +
+      `use the ${TOOL_NAME_ADD_COMMENT} tool for each issue you identify.`;
     const instructions = [
-      "You are Critique AI, a meticulous code review agent.",
-      "Follow the workflow instructions exactly.",
-      "When filing issues, prefer concise numbered lists with actionable guidance.",
-      "Never skip critical regressions or safety issues.",
-      "Only use the provided tools to take actions inside VS Code.",
-      "If you need additional context, explain what is missing before responding.",
+      "You already have access to the files in scope via the provided references; read them directly and never ask the user to paste file contents.",
       toolGuidance,
+      "After using the tools to file issues, provide a brief summary of what you found.",
       reviewProtocolPrompt,
     ].join("\n\n");
 
@@ -106,19 +105,134 @@ export function registerCritiqueChatParticipant(
     console.log("[CritiqueAI:chat] === Message sent to LM ===");
     console.log(instructions + userNotesSection);
 
-    // Provide all available tools - this includes our custom CritiqueAI tools
-    // as well as standard VS Code tools for reading files, searching, etc.
-    const tools = vscode.lm.tools;
+    const requiredToolNames = [
+      TOOL_NAME_START_REVIEW,
+      TOOL_NAME_ADD_COMMENT,
+      TOOL_NAME_RESOLVE,
+    ];
+    const availableToolInfos = vscode.lm.tools.filter((info) =>
+      requiredToolNames.includes(info.name)
+    );
+
+    if (availableToolInfos.length !== requiredToolNames.length) {
+      const missing = requiredToolNames.filter(
+        (name) => !availableToolInfos.some((info) => info.name === name)
+      );
+      console.warn(
+        `[CritiqueAI:chat] Missing tool metadata for: ${missing.join(", ")}`
+      );
+    }
+
+    const chatTools: vscode.LanguageModelChatTool[] = availableToolInfos.map(
+      (info) => ({
+        name: info.name,
+        description: info.description,
+        inputSchema: info.inputSchema,
+      })
+    );
+
+    const conversation: vscode.LanguageModelChatMessage[] = [...messages];
+    let hasDisplayedContent = false;
 
     try {
-      await runModelWithTools({
-        model,
-        messages,
-        tools,
-        stream,
-        token,
-        toolToken: request.toolInvocationToken,
-      });
+      let iteration = 0;
+      while (!token.isCancellationRequested) {
+        stream.progress("Requesting review from language model...");
+        const response = await model.sendRequest(
+          conversation,
+          {
+            tools: chatTools,
+            toolMode: vscode.LanguageModelChatToolMode.Auto,
+          },
+          token
+        );
+
+        const assistantParts: Array<
+          vscode.LanguageModelTextPart | vscode.LanguageModelToolCallPart
+        > = [];
+        const toolCalls: vscode.LanguageModelToolCallPart[] = [];
+
+        for await (const part of response.stream) {
+          if (part instanceof vscode.LanguageModelTextPart) {
+            const textValue = part.value ?? "";
+            if (textValue.trim().length > 0) {
+              hasDisplayedContent = true;
+              stream.markdown(textValue);
+            }
+            assistantParts.push(part);
+          } else if (part instanceof vscode.LanguageModelToolCallPart) {
+            assistantParts.push(part);
+            toolCalls.push(part);
+          }
+        }
+
+        if (assistantParts.length > 0) {
+          conversation.push(
+            vscode.LanguageModelChatMessage.Assistant(assistantParts)
+          );
+        }
+
+        if (toolCalls.length === 0) {
+          break;
+        }
+
+        if (!request.toolInvocationToken) {
+          stream.markdown(
+            "Critique AI could not invoke its tools because no invocation token was provided."
+          );
+          console.error(
+            "[CritiqueAI:chat] Missing toolInvocationToken; cannot invoke tools."
+          );
+          break;
+        }
+
+        for (const call of toolCalls) {
+          try {
+            const toolResult = await vscode.lm.invokeTool(
+              call.name,
+              {
+                input: call.input,
+                toolInvocationToken: request.toolInvocationToken,
+              },
+              token
+            );
+
+            conversation.push(
+              vscode.LanguageModelChatMessage.User([
+                new vscode.LanguageModelToolResultPart(
+                  call.callId,
+                  toolResult.content
+                ),
+              ])
+            );
+          } catch (toolError) {
+            console.error(
+              `[CritiqueAI:chat] Tool invocation failed for ${call.name}`,
+              toolError
+            );
+            stream.markdown(
+              `Critique AI could not invoke tool \`${call.name}\`: ${String(
+                toolError
+              )}`
+            );
+            return { metadata: { command } } satisfies vscode.ChatResult;
+          }
+        }
+
+        iteration += 1;
+        if (iteration > 5) {
+          console.warn(
+            "[CritiqueAI:chat] Exceeded maximum tool iterations; stopping loop."
+          );
+          break;
+        }
+      }
+
+      if (!hasDisplayedContent) {
+        stream.markdown(
+          "Review complete. Check the Comments panel for any issues found."
+        );
+      }
     } catch (error) {
       console.error("[CritiqueAI:chat] Model invocation failed", error);
       if (error instanceof vscode.LanguageModelError) {
@@ -139,86 +253,6 @@ export function registerCritiqueChatParticipant(
   );
   participant.iconPath = reviewIcon;
   context.subscriptions.push(participant);
-}
-
-async function runModelWithTools(params: {
-  model: vscode.LanguageModelChat;
-  messages: vscode.LanguageModelChatMessage[];
-  tools: readonly vscode.LanguageModelToolInformation[];
-  stream: vscode.ChatResponseStream;
-  token: vscode.CancellationToken;
-  toolToken: vscode.ChatParticipantToolToken | undefined;
-}): Promise<void> {
-  const { model, stream, token, toolToken } = params;
-  const maxIterations = 5;
-  let iteration = 0;
-  const messages = [...params.messages];
-  const toolOptions: vscode.LanguageModelChatRequestOptions = {
-    tools: params.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    })),
-    justification: "Critique AI review workflow",
-  };
-
-  while (iteration < maxIterations) {
-    iteration += 1;
-    const response = await model.sendRequest(messages, toolOptions, token);
-    let accumulatedText = "";
-    const pendingToolCalls: vscode.LanguageModelToolCallPart[] = [];
-
-    for await (const part of response.stream) {
-      if (token.isCancellationRequested) {
-        return;
-      }
-      if (part instanceof vscode.LanguageModelTextPart) {
-        accumulatedText += part.value;
-        if (part.value) {
-          stream.markdown(part.value);
-        }
-      } else if (part instanceof vscode.LanguageModelToolCallPart) {
-        pendingToolCalls.push(part);
-      }
-    }
-
-    if (accumulatedText.trim().length > 0) {
-      messages.push(vscode.LanguageModelChatMessage.Assistant(accumulatedText));
-    }
-
-    if (pendingToolCalls.length === 0) {
-      return;
-    }
-
-    for (const toolCall of pendingToolCalls) {
-      const result = await vscode.lm.invokeTool(
-        toolCall.name,
-        {
-          toolInvocationToken: toolToken,
-          input: toolCall.input,
-        },
-        token
-      );
-
-      messages.push(vscode.LanguageModelChatMessage.Assistant([toolCall]));
-      messages.push(
-        vscode.LanguageModelChatMessage.User([
-          new vscode.LanguageModelToolResultPart(
-            toolCall.callId,
-            result.content as Array<
-              | vscode.LanguageModelTextPart
-              | vscode.LanguageModelPromptTsxPart
-              | unknown
-            >
-          ),
-        ])
-      );
-    }
-  }
-
-  stream.markdown(
-    "Critique AI stopped after reaching the maximum number of tool invocations."
-  );
 }
 
 export const REVIEW_CONSTANTS = {

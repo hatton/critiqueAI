@@ -1,16 +1,21 @@
 # 1. How to start
 
-Start each review by executing the VS Code command `critiqueAI.startReview` with a JSON argument, e.g.
+Start each review by calling the `startReview` tool with your author name. Example:
 
 ```json
-{ "author": "<model name of the agent>" }
+{ "author": "Critique AI Reviewer" }
 ```
 
-Use `vscode.commands.executeCommand("critiqueAI.startReview", {"author": "<model name of the agent>"})` or the Copilot tool; do not run it in a shell.
+This clears any previous review comments you made so you can start fresh.
+
+# General rules
+
+- You already have access to the code in scope via the provided references; read those files directly.
+- Do not ask the user to paste code that is already provided to you.
 
 # 2. How to register an issue
 
-For every issue worth surfacing, invoke `critiqueAI.addReviewIssue` with arguments that match this shape:
+For every issue worth surfacing, invoke the `addReviewIssue` tool with arguments that match this shape:
 
 ```json
 {
@@ -22,18 +27,20 @@ For every issue worth surfacing, invoke `critiqueAI.addReviewIssue` with argumen
     "endCharacter": 30
   },
   "markdown": "1. Prefer extracting this magic number to a named constant.",
-  "author": "<model name of the agent>",
+  "author": "Critique AI Reviewer",
   "priority": "nitpick"
 }
 ```
 
 - `path`: workspace-relative file path.
 - `range`: 0-based coordinates for the highlighted span.
-- `markdown`: review comment text (use numbered lists when suggesting options).
-- `author`: the agent name.
+- `markdown`: review comment text (use numbered lists when suggesting multiple options).
+- `author`: your agent name (use "Critique AI Reviewer").
 - `priority`: optional; one of `critical`, `normal`, `nitpick` (defaults to `normal`).
+
+You must actually invoke this tool for each issue - do not just describe the issues in text.
 
 # 3. Scope
 
-Review <scope-statement>.
-Begin by repeating to me, at a high level, what you plan to do, for example "OK I will now review all the changes pending for this commit".
+<scope-statement>
+Begin by using the startReview tool, then proceed to review the code and use the addReviewIssue tool for each issue found.

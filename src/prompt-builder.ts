@@ -151,10 +151,25 @@ function buildActiveFileScope(): ScopeInfo | undefined {
   }
 
   const fileUri = editor.document.uri;
-  const filePath = vscode.workspace.asRelativePath(fileUri, false);
+  let filePath = vscode.workspace.asRelativePath(fileUri, false);
+
+  // If asRelativePath returns a URI string (file isn't in workspace), use the fsPath
+  if (filePath === fileUri.toString() || filePath.startsWith("file:")) {
+    filePath = fileUri.fsPath;
+  }
+
+  // Make it clear this is a relative path
+  if (
+    !filePath.startsWith("./") &&
+    !filePath.startsWith("/") &&
+    !filePath.includes(":\\")
+  ) {
+    filePath = "./" + filePath;
+  }
+
   return {
     scopeSummary: `Review active file ${filePath}`,
-    scopeStatement: `review the file \`${filePath}\`. You do not need my help to read this file, just proceed to review it.`,
+    scopeStatement: `Review the file \`${filePath}\`.`,
     references: [fileUri],
   };
 }
