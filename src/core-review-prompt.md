@@ -1,10 +1,6 @@
 # 1. How to start
 
-Start each review by calling the `startReview` tool with your author name. Example:
-
-```json
-{ "author": "Critique AI Reviewer" }
-```
+Start each review by calling the `startReview` tool with your model name.
 
 This clears any previous review comments you made so you can start fresh.
 
@@ -27,7 +23,7 @@ For every issue worth surfacing, invoke the `addReviewIssue` tool with arguments
     "endCharacter": 30
   },
   "markdown": "1. Prefer extracting this magic number to a named constant.",
-  "author": "Critique AI Reviewer",
+  "author": "<your model name>",
   "priority": "nitpick"
 }
 ```
@@ -43,4 +39,4 @@ You must actually invoke this tool for each issue - do not just describe the iss
 # 3. Scope
 
 <scope-statement>
-Begin by using the startReview tool, then proceed to review the code and use the addReviewIssue tool for each issue found.
+Begin by using the startReview tool, then proceed to review the code and use the addReviewIssue tool for each issue found. Do not stop until you are done processing all issues in all files.

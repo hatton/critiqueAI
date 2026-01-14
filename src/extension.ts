@@ -458,10 +458,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
         // Restore threads (which will exclude the removed ones)
         await restoreThreads(context, controller, activeThreads, reviewIcon);
-
-        vscode.window.showInformationMessage(
-          `Started new review for ${author}. Removed ${removedCount} previous comment(s).`
-        );
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         console.error("[CritiqueAI: startReview] Error:", errorMsg, error);

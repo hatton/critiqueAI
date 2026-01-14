@@ -5,7 +5,6 @@ import {
 } from "./prompt-builder";
 
 const CHAT_PARTICIPANT_ID = "critiqueAI.reviewer";
-const REVIEW_AGENT_AUTHOR = "Critique AI Reviewer";
 const DEFAULT_CHAT_COMMAND = "critique-file";
 const TOOL_NAME_START_REVIEW = "startReview";
 const TOOL_NAME_ADD_COMMENT = "addReviewIssue";
@@ -37,18 +36,6 @@ export function registerCritiqueChatParticipant(
 
     stream.progress(`Preparing Critique AI ${command} review...`);
 
-    try {
-      await vscode.commands.executeCommand("critiqueAI.startReview", {
-        author: REVIEW_AGENT_AUTHOR,
-      });
-    } catch (error) {
-      console.error("[CritiqueAI:chat] Failed to start review", error);
-      stream.markdown(
-        "Unable to start a Critique AI review session. Check the logs for details."
-      );
-      throw error;
-    }
-
     const contextPayload = await buildReviewContextPayload(command, request);
     if (!contextPayload) {
       stream.markdown(
@@ -79,6 +66,7 @@ export function registerCritiqueChatParticipant(
       }
     }
 
+    const modelName = model.name || model.id || "Unknown Model";
     const userNotes = request.prompt?.trim();
     const toolGuidance =
       `You have access to the following language model tools that you MUST use to perform the review:\n` +
@@ -98,12 +86,20 @@ export function registerCritiqueChatParticipant(
       ? `\n\nAdditional user notes: ${userNotes}`
       : "";
 
+    const fullInstructions = instructions + userNotesSection;
+
+    // Display the instructions to the user
+    // stream.markdown("**Instructions sent to the AI reviewer:**\n\n");
+    // stream.markdown(fullInstructions);
+    // stream.markdown("\n\n---\n\n");
+
     const messages: vscode.LanguageModelChatMessage[] = [
-      vscode.LanguageModelChatMessage.User(instructions + userNotesSection),
+      //vscode.LanguageModelChatMessage.User(fullInstructions),
+      vscode.LanguageModelChatMessage.User(reviewProtocolPrompt),
     ];
 
     console.log("[CritiqueAI:chat] === Message sent to LM ===");
-    console.log(instructions + userNotesSection);
+    console.log(fullInstructions);
 
     const requiredToolNames = [
       TOOL_NAME_START_REVIEW,
